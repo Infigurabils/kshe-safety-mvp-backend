@@ -17,8 +17,13 @@ class Settings(BaseSettings):
     max_tokens: int = 2048
     timeout: float = 60.0
 
+    # env_file 경로를 환경변수(ENV_FILE)로 오버라이드 가능하게 설정
+    # 미설정 시 기본값(Hermes .env) 사용 — 로컬 경로 하드코딩 제거 권장:
+    #   다른 환경에서 실행 시 ENV_FILE에 .env 경로 지정 또는 UPSTAGE_API_KEY 환경변수 설정
+    _env_file_path = os.environ.get("ENV_FILE", "").strip() or "C:/Users/KangChaeUn/AppData/Local/hermes/.env"
+
     model_config = {
-        "env_file": "C:/Users/KangChaeUn/AppData/Local/hermes/.env",
+        "env_file": _env_file_path,
         "env_file_encoding": "utf-8",
         "extra": "ignore",
         "env_prefix": "",
