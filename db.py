@@ -1,6 +1,6 @@
 """
-SQLite 데이터베이스 관리
-SQLAlchemy 사용
+SQLite 데이터베이스 관리 (로컬 개발용)
+PostgreSQL (Railway) / SQLAlchemy 사용
 """
 import os
 from sqlalchemy import create_engine, Column, Integer, String, Text, DateTime, Boolean, ForeignKey
@@ -8,12 +8,13 @@ from sqlalchemy.orm import declarative_base, sessionmaker, relationship
 from datetime import datetime, timezone
 from typing import Optional
 
-DB_PATH = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-    "safety_mvp.db"
-)
+# Railway PostgreSQL 우선, 없으면 로컬 SQLite
+DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'safety_mvp.db')}")
 
-engine = create_engine(f"sqlite:///{DB_PATH}", connect_args={"check_same_thread": False})
+# SQLite일 경우 check_same_thread 해제
+connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
+
+engine = create_engine(DATABASE_URL, connect_args=connect_args)
 SessionLocal = sessionmaker(bind=engine)
 Base = declarative_base()
 
