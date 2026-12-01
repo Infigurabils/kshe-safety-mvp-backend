@@ -86,7 +86,8 @@ def get_session():
 def init_db():
     """테이블 생성 (처음 실행 시)"""
     Base.metadata.create_all(engine)
-    print(f"DB 초기화 완료: {DB_PATH}")
+    db_info = os.getenv("DATABASE_URL", "로컬 SQLite")
+    print(f"DB 초기화 완료: {db_info}")
 
 
 if __name__ == "__main__":
