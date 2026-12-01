@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse, FileResponse
 from sqlalchemy.orm import Session
 
-from db import engine, SessionLocal, init_db, Workplace, HazardReport, TBMSchedule, ActionItem
+from db import engine, SessionLocal, init_db, Workplace, HazardReport, ActionItem
 from schemas import (
     HazardReportRequest,
     ManagerReviewRequest,
@@ -22,6 +22,7 @@ from schemas import (
 )
 from solar import analyze_hazard_report, get_client
 from rag import search_rules, ALL_RULES
+from db import TBMSchedule
 import db as db_module
 
 # ---------- 앱 설정 ----------
@@ -257,6 +258,84 @@ def list_undecided(db: Session = Depends(get_db)):
             "risk_level": None,  # 결정 전이면 없음
         }
         for r in reports
+    ]
+
+
+# ---------- TBM 안건 자동 등록 ----------
+
+@app.post("/api/tbm/schedule")
+def schedule_tbm_today(db: Session = Depends(get_db)):
+    """
+    오늘 TBM 안건을 자동 등록한다.
+    미조치 항목(신고됨·검토중·확인필요·확정)을 오늘 날짜의 TBM 안건으로 저장.
+    외부 스케줄러(cron)에서 매일 호출하는 용도.
+    """
+    from datetime import datetime, timezone, timedelta
+
+    today = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    tomorrow = today + timedelta(days=1)
+
+    # 미조치 항목 조회
+    reports = db.query(HazardReport).filter(
+        HazardReport.status.in_(["신고됨", "검토중", "확인필요", "확정"])
+    ).all()
+
+    if not reports:
+        return {"message": "등록할 미조치 항목이 없습니다.", "count": 0}
+
+    created = []
+    for r in reports:
+        # 이미 오늘 TBM 안건이 등록된 신고면 중복 방지
+        existing = db.query(TBMSchedule).filter(
+            TBMSchedule.from_report_id == r.id,
+            TBMSchedule.date >= today,
+            TBMSchedule.date < tomorrow,
+        ).first()
+        if existing:
+            continue
+
+        tbm = TBMSchedule(
+            workplace_id=r.workplace_id,
+            date=today,
+            content=f"[{r.status}] {r.content[:100]}{'…' if len(r.content) > 100 else ''}",
+            from_report_id=r.id,
+            status="예정",
+        )
+        db.add(tbm)
+        created.append({"id": tbm.id, "report_id": r.id, "content": tbm.content})
+
+    db.commit()
+    return {
+        "message": f"오늘 TBM 안건 {len(created)}건 등록 완료",
+        "count": len(created),
+        "items": created,
+    }
+
+
+@app.get("/api/tbm/today")
+def get_tbm_today(db: Session = Depends(get_db)):
+    """오늘 예정된 TBM 안건 목록"""
+    from datetime import datetime, timezone, timedelta
+
+    now = datetime.now(timezone.utc)
+    today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    tomorrow = today + timedelta(days=1)
+
+    schedules = db.query(TBMSchedule).filter(
+        TBMSchedule.date >= today,
+        TBMSchedule.date < tomorrow,
+    ).order_by(TBMSchedule.date).all()
+
+    return [
+        {
+            "id": s.id,
+            "workplace_id": s.workplace_id,
+            "date": s.date.isoformat(),
+            "content": s.content,
+            "from_report_id": s.from_report_id,
+            "status": s.status,
+        }
+        for s in schedules
     ]
 
 
