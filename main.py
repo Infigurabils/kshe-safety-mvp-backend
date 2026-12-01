@@ -1,0 +1,305 @@
+"""
+FastAPI 메인 앱 — 세이프원 MVP
+"""
+import os
+import json
+from datetime import datetime, timezone
+from typing import Optional
+from fastapi import FastAPI, Depends, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import HTMLResponse, FileResponse
+from sqlalchemy.orm import Session
+
+from db import engine, SessionLocal, init_db, Workplace, HazardReport, TBMSchedule, ActionItem
+from schemas import (
+    HazardReportRequest,
+    ManagerReviewRequest,
+    ActionCompleteRequest,
+    HazardReportResponse,
+    ManagerReviewResponse,
+    ActionCompleteResponse,
+)
+from solar import analyze_hazard_report, get_client
+from rag import search_rules, ALL_RULES
+import db as db_module
+
+# ---------- 앱 설정 ----------
+
+app = FastAPI(title="세이프원 MVP", version="0.1.0")
+
+# CORS — 개발 중 프론트엔드 연동용 (배포 시 제한)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # 배포 시 특정 도메인으로 제한
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# 정적 파일 (프론트엔드 — 배포 시)
+static_dir = os.path.join(os.path.dirname(__file__), "..", "frontend")
+if os.path.isdir(static_dir):
+    app.mount("/static", StaticFiles(directory=static_dir), name="static")
+
+
+# ---------- DB 의존성 ----------
+
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+# ---------- 초기화 ----------
+
+@app.on_event("startup")
+def startup():
+    init_db()
+    # 테스트용 사업장 1개 생성 (없으면)
+    db = SessionLocal()
+    try:
+        if not db.query(Workplace).first():
+            wp = Workplace(
+                name="시범 금속가공 사업장 (22인)",
+                industry="금속가공",
+                employee_count=22,
+                manager_id="manager_001",
+            )
+            db.add(wp)
+            db.commit()
+            print(f"테스트 사업장 생성: {wp.name}")
+    finally:
+        db.close()
+
+
+# ---------- API 엔드포인트 ----------
+
+@app.get("/health")
+def health():
+    return {"status": "ok", "service": "세이프원 MVP"}
+
+
+@app.get("/api/workplaces")
+def list_workplaces(db: Session = Depends(get_db)):
+    """사업장 목록"""
+    workplaces = db.query(Workplace).all()
+    return [{"id": w.id, "name": w.name, "industry": w.industry, "employee_count": w.employee_count} for w in workplaces]
+
+
+@app.post("/api/report", response_model=HazardReportResponse)
+def create_hazard_report(req: HazardReportRequest, db: Session = Depends(get_db)):
+    """
+    현장 직원이 위험 신고를 접수하고 AI 분석을 수행한다.
+    """
+    # 사업장 존재 확인
+    workplace = db.query(Workplace).get(req.workplace_id)
+    if not workplace:
+        raise HTTPException(404, f"사업장 ID {req.workplace_id} 없음")
+
+    # RAG 검색 (신고 내용 관련 규칙 찾기)
+    relevant_rules = search_rules(req.content, top_k=3)
+
+    # Solar Pro 4 호출 — 위험성평가 초안 생성
+    try:
+        ai_result = analyze_hazard_report(req.content, relevant_rules)
+    except Exception as e:
+        # AI 호출 실패해도 신고는 저장 (나중에 재시도 가능)
+        print(f"AI 분석 실패: {e}")
+        ai_result = json.dumps({"error": str(e), "risk_items": [], "needs_manager_review": True})
+
+    # 저장
+    report = HazardReport(
+        workplace_id=req.workplace_id,
+        reporter_type="현장직원",
+        reporter_name=req.reporter_name or "현장 직원",
+        content=req.content,
+        machine_type=req.machine_type,
+        ai_analysis=ai_result,
+        status="신고됨",
+    )
+    db.add(report)
+    db.commit()
+    db.refresh(report)
+
+    return HazardReportResponse(
+        id=report.id,
+        workplace_id=report.workplace_id,
+        content=report.content,
+        machine_type=report.machine_type,
+        reporter_name=report.reporter_name,
+        ai_analysis=report.ai_analysis,
+        status=report.status,
+        created_at=report.created_at,
+    )
+
+
+@app.get("/api/reports")
+def list_reports(
+    workplace_id: int,
+    status: Optional[str] = None,
+    db: Session = Depends(get_db),
+):
+    """사업장별 위험 신고 목록"""
+    query = db.query(HazardReport).filter(HazardReport.workplace_id == workplace_id)
+    if status:
+        query = query.filter(HazardReport.status == status)
+    reports = query.order_by(HazardReport.created_at.desc()).all()
+    return [
+        {
+            "id": r.id,
+            "content": r.content,
+            "machine_type": r.machine_type,
+            "status": r.status,
+            "ai_analysis": r.ai_analysis,
+            "created_at": r.created_at.isoformat(),
+        }
+        for r in reports
+    ]
+
+
+@app.post("/api/reviews", response_model=ManagerReviewResponse)
+def review_and_decide(req: ManagerReviewRequest, db: Session = Depends(get_db)):
+    """
+    관리자가 위험 정도를 결정하고 감소대책을 확정한다.
+    """
+    report = db.query(HazardReport).get(req.report_id)
+    if not report:
+        raise HTTPException(404, f"신고 ID {req.report_id} 없음")
+
+    if report.status not in ("신고됨", "검토중", "확인필요"):
+        raise HTTPException(400, f"상태 {report.status}에서는 검토 불가")
+
+    # 작용 항목(ActionItem)도 함께 생성
+    due_date_dt = None
+    if req.due_date:
+        try:
+            due_date_dt = datetime.fromisoformat(req.due_date)
+        except:
+            pass
+
+    action = ActionItem(
+        report_id=report.id,
+        assigned_to=req.assigned_to or "미지정",
+        task_description=req.reduction_measures,
+        due_date=due_date_dt,
+        status="미조치",
+    )
+    db.add(action)
+
+    # 신고 상태 업데이트
+    report.status = "확정"
+    report.reviewed_at = datetime.now(timezone.utc)
+    report.decided_at = datetime.now(timezone.utc)
+
+    db.commit()
+
+    return ManagerReviewResponse(
+        report_id=report.id,
+        risk_level=req.risk_level,
+        reduction_measures=req.reduction_measures,
+        assigned_to=req.assigned_to,
+        due_date=req.due_date,
+        status=report.status,
+        reviewed_at=report.reviewed_at,
+        decided_at=report.decided_at,
+    )
+
+
+@app.post("/api/actions/complete", response_model=ActionCompleteResponse)
+def complete_action(req: ActionCompleteRequest, db: Session = Depends(get_db)):
+    """
+    조치 완료 처리. Telegram 알림 발송(설정 시).
+    """
+    report = db.query(HazardReport).get(req.report_id)
+    if not report:
+        raise HTTPException(404, f"신고 ID {req.report_id} 없음")
+
+    # 해당 신고의 미조치 액션 항목 찾기
+    actions = db.query(ActionItem).filter(
+        ActionItem.report_id == req.report_id,
+        ActionItem.status == "미조치",
+    ).all()
+
+    for action in actions:
+        action.status = "완료"
+        action.completed_at = datetime.now(timezone.utc)
+
+    report.status = "완료"
+    report.closed_at = datetime.now(timezone.utc)
+
+    db.commit()
+
+    # TODO: Telegram 알림 발송 (설정 시)
+    # send_telegram_notification(...)
+
+    return ActionCompleteResponse(
+        report_id=report.id,
+        status=report.status,
+        completed_at=report.closed_at,
+    )
+
+
+@app.get("/api/undecided")
+def list_undecided(db: Session = Depends(get_db)):
+    """미조치 항목 목록 → TBM 안건 자동 등록용"""
+    reports = db.query(HazardReport).filter(
+        HazardReport.status.in_(["신고됨", "검토중", "확인필요", "확정"])
+    ).all()
+    return [
+        {
+            "id": r.id,
+            "content": r.content,
+            "machine_type": r.machine_type,
+            "status": r.status,
+            "risk_level": None,  # 결정 전이면 없음
+        }
+        for r in reports
+    ]
+
+
+@app.get("/api/telegram/test")
+def telegram_test():
+    """Telegram 봇 연동 테스트용 (나중에 구현)"""
+    return {"message": "Telegram 연동은 아직 구현 전입니다."}
+
+
+# ---------- 프론트엔드 서빙 (간편 시작용) ----------
+
+@app.get("/", response_class=HTMLResponse)
+def index():
+    """간단한 진입 페이지 — 프론트 파일이 없으면 안내"""
+    frontend_index = os.path.join(static_dir, "index.html")
+    if os.path.isfile(frontend_index):
+        return FileResponse(frontend_index)
+    return HTMLResponse("""
+    <!DOCTYPE html>
+    <html lang="ko">
+    <head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>세이프원 MVP</title>
+    <style>
+      body { font-family: sans-serif; max-width: 600px; margin: 40px auto; padding: 0 20px; }
+    </style>
+    </head>
+    <body>
+      <h1>세이프원 MVP</h1>
+      <p>백엔드 정상 동작 중. 프론트엔드 파일을 <code>frontend/index.html</code>에 배치하세요.</p>
+      <h2>빠른 테스트</h2>
+      <form action="/api/report" method="post">
+        <label>사업장 ID: <input name="workplace_id" value="1"></label><br><br>
+        <label>신고 내용: <textarea name="content" required style="min-height:80px">컨베이어 덮개가 빠져서 끼임 위험이 있습니다.</textarea></label><br><br>
+        <label>기계 유형: <input name="machine_type" value="컨베이어"></label><br><br>
+        <button type="submit">신고 제출</button>
+      </form>
+      <p><a href="/api/reports?workplace_id=1">신고 목록 보기 (JSON)</a></p>
+    </body>
+    </html>
+    """)
+
+
+if __name__ == "__main__":
+    import uvicorn
+    port = int(os.getenv("PORT", 8000))
+    uvicorn.run(app, host="0.0.0.0", port=port)

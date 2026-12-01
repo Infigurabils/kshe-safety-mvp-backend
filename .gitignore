@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+*.egg-info/
+*.db
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# 환경변수 (API 키 보호)
+.env
+.env.local
+.env.production
+
+# OS
+.DS_Store
+Thumbs.db
+
+# 배포 관련
+*.log
