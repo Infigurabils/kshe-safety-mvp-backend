@@ -10,7 +10,7 @@ from datetime import datetime
 
 class HazardReportRequest(BaseModel):
     workplace_id: int = Field(..., description="사업장 ID")
-    content: str = Field(..., min_length=5, description="위험 신고 텍스트 (최소 5자)")
+    content: str = Field(..., min_length=3, description="위험 신고 텍스트 (최소 3자)")
     machine_type: Optional[str] = Field(None, description="관련 기계설비 (예: 프레스, 컨베이어, 절곡기)")
     reporter_name: Optional[str] = Field("현장 직원", description="신고자명")
 
@@ -18,7 +18,7 @@ class HazardReportRequest(BaseModel):
 class ManagerReviewRequest(BaseModel):
     report_id: int = Field(..., description="검토할 신고 ID")
     risk_level: str = Field(..., pattern="^(낮음|보통|높음)$", description="위험 정도 결정 (낮음/보통/높음)")
-    reduction_measures: str = Field(..., min_length=5, description="확정된 감소대책")
+    reduction_measures: str = Field(..., min_length=10, description="확정된 감소대책 (최소 10자)")
     assigned_to: Optional[str] = Field(None, description="조치 담당자")
     due_date: Optional[str] = Field(None, description="조치 기한 (ISO 날짜 문자열)")
 
