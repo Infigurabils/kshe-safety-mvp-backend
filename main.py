@@ -23,11 +23,15 @@ from schemas import (
 from solar import analyze_hazard_report, get_client
 from rag import search_rules, ALL_RULES
 from db import TBMSchedule
+from telegram import router as telegram_router, notify_report_submitted, notify_review_decided, notify_action_completed
 import db as db_module
 
 # ---------- 앱 설정 ----------
 
 app = FastAPI(title="세이프원 MVP", version="0.1.0")
+
+# 텔레그램 웹훅 라우터 마운트
+app.include_router(telegram_router, prefix="/api/telegram")
 
 # CORS — 개발 중 프론트엔드 연동용 (배포 시 제한)
 app.add_middleware(
@@ -74,6 +78,12 @@ def startup():
             print(f"테스트 사업장 생성: {wp.name}")
     finally:
         db.close()
+    # 텔레그램 웹훅 등록 (환경변수 설정 시)
+    from telegram import setup_webhook
+    webhook_url = os.getenv("TELEGRAM_WEBHOOK_URL", "")
+    if webhook_url:
+        result = setup_webhook()
+        print(f"[Telegram] 웹훅 등록: {result}")
 
 
 # ---------- API 엔드포인트 ----------
@@ -124,6 +134,14 @@ def create_hazard_report(req: HazardReportRequest, db: Session = Depends(get_db)
     db.add(report)
     db.commit()
     db.refresh(report)
+
+    # 텔레그램 알림 발송 (설정 시)
+    try:
+        ai_analysis = json.loads(report.ai_analysis) if report.ai_analysis else {}
+        hazard_type = ai_analysis.get("hazard_type", "")
+        notify_report_submitted(report.id, report.content, hazard_type)
+    except Exception as e:
+        print(f"[Telegram] 신고 알림 실패: {e}")
 
     return HazardReportResponse(
         id=report.id,
@@ -197,6 +215,18 @@ def review_and_decide(req: ManagerReviewRequest, db: Session = Depends(get_db)):
 
     db.commit()
 
+    # 텔레그램 알림 발송 (설정 시)
+    try:
+        notify_review_decided(
+            report.id,
+            req.risk_level,
+            req.reduction_measures,
+            req.assigned_to,
+            req.due_date,
+        )
+    except Exception as e:
+        print(f"[Telegram] 검토 알림 실패: {e}")
+
     return ManagerReviewResponse(
         report_id=report.id,
         risk_level=req.risk_level,
@@ -233,8 +263,11 @@ def complete_action(req: ActionCompleteRequest, db: Session = Depends(get_db)):
 
     db.commit()
 
-    # TODO: Telegram 알림 발송 (설정 시)
-    # send_telegram_notification(...)
+    # 텔레그램 알림 발송 (설정 시)
+    try:
+        notify_action_completed(report.id)
+    except Exception as e:
+        print(f"[Telegram] 조치완료 알림 실패: {e}")
 
     return ActionCompleteResponse(
         report_id=report.id,
@@ -339,10 +372,22 @@ def get_tbm_today(db: Session = Depends(get_db)):
     ]
 
 
+@app.post("/api/telegram/setup-webhook")
+def setup_telegram_webhook_manual():
+    """텔레그램 웹훅 URL 수동 등록 엔드포인트"""
+    from telegram import setup_webhook
+    result = setup_webhook()
+    if not result.get("ok"):
+        raise HTTPException(400, result.get("error", "웹훅 등록 실패"))
+    return result
+
+
 @app.get("/api/telegram/test")
 def telegram_test():
-    """Telegram 봇 연동 테스트용 (나중에 구현)"""
-    return {"message": "Telegram 연동은 아직 구현 전입니다."}
+    """Telegram 봇 연동 테스트"""
+    if os.getenv("TELEGRAM_BOT_TOKEN"):
+        return {"message": "Telegram 봇 토큰 설정됨", "chat_id": os.getenv("TELEGRAM_CHAT_ID", "미설정")}
+    return {"message": "Telegram 봇 토큰이 설정되지 않았습니다."}
 
 
 # ---------- 프론트엔드 서빙 (간편 시작용) ----------
