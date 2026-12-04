@@ -573,6 +573,35 @@ def index():
     """)
 
 
+
+# ---------- ActionItem 조회 (테스트용) ----------
+
+@app.get("/api/admin/action-items")
+def list_action_items(workplace_id: int, report_id: Optional[int] = None, db: Session = Depends(get_db)):
+    """
+    ActionItem 목록 조회.
+    workplace_id 필수, report_id 선택 (특정 신고만).
+    """
+    query = db.query(ActionItem).join(HazardReport).filter(
+        HazardReport.workplace_id == workplace_id
+    )
+    if report_id:
+        query = query.filter(ActionItem.report_id == report_id)
+    items = query.all()
+    return [
+        {
+            "id": a.id,
+            "report_id": a.report_id,
+            "task_description": a.task_description,
+            "assigned_to": a.assigned_to,
+            "due_date": a.due_date.isoformat() if a.due_date else None,
+            "status": a.status,
+            "completed_at": a.completed_at.isoformat() if a.completed_at else None,
+        }
+        for a in items
+    ]
+
+
 if __name__ == "__main__":
     import uvicorn
     port = int(os.getenv("PORT", 8000))
