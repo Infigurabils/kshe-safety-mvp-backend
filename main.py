@@ -607,3 +607,76 @@ if __name__ == "__main__":
     port = int(os.getenv("PORT", 8000))
     uvicorn.run(app, host="0.0.0.0", port=port)
 
+
+# ---------- TBM 대본 생성 ----------
+@app.get("/api/tbm/script")
+def generate_tbm_script(db: Session = Depends(get_db)):
+    """오늘 TBM 대본을 생성한다."""
+    from datetime import datetime, timezone, timedelta
+    
+    now = datetime.now(timezone.utc)
+    today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    tomorrow = today + timedelta(days=1)
+    
+    # 오늘 TBM 안건 가져오기
+    tbm_schedules = db.query(TBMSchedule).filter(
+        TBMSchedule.date >= today,
+        TBMSchedule.date < tomorrow,
+    ).order_by(TBMSchedule.date).all()
+    
+    # 미조치 신고 (위험성평가용)
+    open_reports = db.query(HazardReport).filter(
+        HazardReport.status.in_(['신고됨', '검토중', '확인필요', '확정'])
+    ).all()
+    
+    # 대본 생성용 컨텍스트 구성
+    tbm_context = []
+    for s in tbm_schedules:
+        tbm_context.append(f"- {s.content}")
+    
+    report_context = []
+    for r in open_reports[:5]:  # 최대 5건
+        report_context.append(f"- [{r.status}] {r.content}")
+    
+    # Solar에 대본 생성 요청
+    try:
+        from solar import get_client
+        client = get_client()
+        
+        prompt = f"""당신은 50인 미만 제조업 사업장의 안전관리자입니다.
+오늘 아침 작업 전 TBM(Tool Box Meeting) 대본을 작성해주세요.
+
+[오늘 TBM 안건]
+{chr(10).join(tbm_context) if tbm_context else '- 오늘 특별히 보고할 아차사고는 없습니다.'}
+
+[미조치 위험 신고 (검토 필요)]
+{chr(10).join(report_context) if report_context else '- 현재 미조치 위험이 없습니다.'}
+
+다음 형식으로 대본을 작성해주세요:
+1. 인사 및 오늘 작업 개요 (1분)
+2. 오늘 TBM 안건 설명 (1~2분)
+3. 미조치 위험 안내 (1분)
+4. 안전 수칙 강조 (1분)
+5. 마무리 (30초)
+
+전체 3~5분 분량, 구어체로, 관리자가 읽기 쉽게 작성해주세요.
+"""
+        
+        script = client.chat_completion(
+            messages=[{"role": "user", "content": prompt}],
+            max_tokens=2000,
+            temperature=0.7,
+        )
+        
+        return {
+            "script": script,
+            "generated_at": now.isoformat(),
+            "tbm_count": len(tbm_schedules),
+            "open_report_count": len(open_reports),
+        }
+    except Exception as e:
+        return {
+            "script": f"[TBM 대본 생성 실패] {str(e)}",
+            "generated_at": now.isoformat(),
+            "error": str(e),
+        }
