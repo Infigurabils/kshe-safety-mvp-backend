@@ -422,6 +422,77 @@ def get_tbm_today(db: Session = Depends(get_db)):
     ]
 
 
+
+# ---------- 관리자 대시보드 ----------
+
+@app.get("/api/dashboard")
+def get_dashboard(db: Session = Depends(get_db)):
+    """
+    관리자 대시보드 요약 정보.
+    - 전체 신고 건수
+    - 미조치(검토 필요) 건수
+    - 확정됐으나 조치 미완료 건수
+    - 조치 완료 건수
+    - 오늘 TBM 안건 수
+    - 최근 신고 목록
+    - 이번 주 통계
+    """
+    from datetime import datetime, timezone, timedelta
+
+    now = datetime.now(timezone.utc)
+    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    week_start = today_start - timedelta(days=now.weekday())
+
+    total = db.query(HazardReport).count()
+    undecided = db.query(HazardReport).filter(
+        HazardReport.status.in_(["신고됨", "검토중", "확인필요"])
+    ).count()
+    pending_actions = db.query(ActionItem).filter(ActionItem.status == "미조치").count()
+    completed = db.query(HazardReport).filter(HazardReport.status == "완료").count()
+
+    today = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    tomorrow = today + timedelta(days=1)
+    today_tbm = db.query(TBMSchedule).filter(
+        TBMSchedule.date >= today,
+        TBMSchedule.date < tomorrow,
+    ).count()
+
+    recent = db.query(HazardReport).order_by(
+        HazardReport.created_at.desc()
+    ).limit(8).all()
+    recent_reports = [
+        {
+            "id": r.id,
+            "content": r.content[:80],
+            "machine_type": r.machine_type,
+            "status": r.status,
+            "created_at": r.created_at.isoformat(),
+        }
+        for r in recent
+    ]
+
+    week_reports = db.query(HazardReport).filter(
+        HazardReport.created_at >= week_start
+    ).all()
+    week_new = len(week_reports)
+    week_decided = sum(1 for r in week_reports if r.status == "확정")
+    week_completed = sum(1 for r in week_reports if r.status == "완료")
+
+    return {
+        "total_reports": total,
+        "undecided_count": undecided,
+        "pending_count": pending_actions,
+        "completed_count": completed,
+        "today_tbm_count": today_tbm,
+        "recent_reports": recent_reports,
+        "week_stats": {
+            "new_this_week": week_new,
+            "decided_this_week": week_decided,
+            "completed_this_week": week_completed,
+        },
+    }
+
+
 @app.post("/api/telegram/setup-webhook")
 def setup_telegram_webhook_manual():
     """텔레그램 웹훅 URL 수동 등록 엔드포인트"""
