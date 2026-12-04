@@ -493,6 +493,35 @@ def get_dashboard(db: Session = Depends(get_db)):
     }
 
 
+
+# ---------- 임시: 상태 변경 (테스트용) ----------
+
+@app.post("/api/admin/set-status")
+def set_report_status(req: dict, db: Session = Depends(get_db)):
+    """
+    관리자의 검토중/확인필요 상태 설정을 위한 임시 엔드포인트.
+    실제 서비스에서는 검토 API를 통해 상태 변경.
+    테스트용으로만 사용.
+    """
+    report_id = req.get("report_id")
+    new_status = req.get("status")
+    
+    if not report_id or not new_status:
+        raise HTTPException(400, "report_id와 status 필요")
+    
+    valid_statuses = ["신고됨", "검토중", "확인필요", "확정", "완료"]
+    if new_status not in valid_statuses:
+        raise HTTPException(400, f"유효하지 않은 상태: {new_status}")
+    
+    report = db.query(HazardReport).get(report_id)
+    if not report:
+        raise HTTPException(404, f"신고 ID {report_id} 없음")
+    
+    report.status = new_status
+    db.commit()
+    
+    return {"id": report.id, "status": report.status, "message": f"상태 변경 완료: {new_status}"}
+
 @app.post("/api/telegram/setup-webhook")
 def setup_telegram_webhook_manual():
     """텔레그램 웹훅 URL 수동 등록 엔드포인트"""
