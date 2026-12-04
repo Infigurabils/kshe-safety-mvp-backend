@@ -93,6 +93,18 @@ def health():
     return {"status": "ok", "service": "세이프원 MVP"}
 
 
+@app.post("/api/telegram/send-test")
+def telegram_send_test():
+    """텔레그램 알림 전송 테스트 엔드포인트"""
+    from telegram import send_notification
+    test_msg = "🔔 세이프원 백엔드→텔레그램 연동 테스트 (API 직접 호출)"
+    result = send_notification(test_msg)
+    if result:
+        return {"status": "sent", "message": test_msg}
+    else:
+        return {"status": "failed", "message": test_msg, "error": "전송 실패 (로그 확인)"}
+
+
 @app.get("/api/workplaces")
 def list_workplaces(db: Session = Depends(get_db)):
     """사업장 목록"""
