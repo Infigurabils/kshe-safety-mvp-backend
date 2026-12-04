@@ -124,14 +124,20 @@ def telegram_network_test():
     except Exception as e:
         results["google"] = {"status": "error", "error": str(e)}
     
-    # 2. 텔레그램 API 접속 테스트 (getMe)
+    # 2. 텔레그램 API 접속 테스트 (getMe) - 상세 URL 포함
     token = os.getenv("TELEGRAM_BOT_TOKEN", "")
     if token:
+        url = f"https://api.telegram.org/bot{token}/getMe"
+        results["telegram_api_url"] = url  # 호출한 정확한 URL
         try:
-            url = f"https://api.telegram.org/bot{token}/getMe"
             resp = req_lib.get(url, timeout=10)
             data = resp.json()
-            results["telegram_api"] = {"ok": data.get("ok"), "data": data}
+            results["telegram_api"] = {
+                "ok": data.get("ok"), 
+                "status_code": resp.status_code,
+                "data": data,
+                "final_url": resp.url if hasattr(resp, 'url') else url
+            }
         except Exception as e:
             results["telegram_api"] = {"status": "error", "error": str(e)}
     else:
