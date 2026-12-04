@@ -96,13 +96,20 @@ def health():
 @app.post("/api/telegram/send-test")
 def telegram_send_test():
     """텔레그램 알림 전송 테스트 엔드포인트"""
-    from telegram import send_notification
+    from telegram import send_notification, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
     test_msg = "🔔 세이프원 백엔드→텔레그램 연동 테스트 (API 직접 호출)"
+    # 디버그 정보 포함
+    debug_info = {
+        "token_set": bool(TELEGRAM_BOT_TOKEN),
+        "token_preview": (TELEGRAM_BOT_TOKEN[:10] + "...") if TELEGRAM_BOT_TOKEN else None,
+        "chat_id_set": bool(TELEGRAM_CHAT_ID),
+        "chat_id": TELEGRAM_CHAT_ID if TELEGRAM_CHAT_ID else None,
+    }
     result = send_notification(test_msg)
     if result:
-        return {"status": "sent", "message": test_msg}
+        return {"status": "sent", "message": test_msg, "debug": debug_info}
     else:
-        return {"status": "failed", "message": test_msg, "error": "전송 실패 (로그 확인)"}
+        return {"status": "failed", "message": test_msg, "debug": debug_info, "error": "전송 실패"}
 
 
 @app.get("/api/workplaces")
