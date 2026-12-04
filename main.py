@@ -98,7 +98,6 @@ def telegram_send_test():
     """텔레그램 알림 전송 테스트 엔드포인트"""
     from telegram import send_notification, TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
     test_msg = "🔔 세이프원 백엔드→텔레그램 연동 테스트 (API 직접 호출)"
-    # 디버그 정보 포함
     debug_info = {
         "token_set": bool(TELEGRAM_BOT_TOKEN),
         "token_preview": (TELEGRAM_BOT_TOKEN[:10] + "...") if TELEGRAM_BOT_TOKEN else None,
@@ -112,7 +111,33 @@ def telegram_send_test():
         return {"status": "failed", "message": test_msg, "debug": debug_info, "error": "전송 실패"}
 
 
-@app.get("/api/workplaces")
+@app.get("/api/telegram/network-test")
+def telegram_network_test():
+    """네트워크 연결 테스트 (외부 API 접근 확인)"""
+    import requests as req_lib
+    results = {}
+    
+    # 1. 구글 접속 테스트
+    try:
+        resp = req_lib.get("https://www.google.com", timeout=10)
+        results["google"] = {"status": resp.status_code, "ok": resp.status_code == 200}
+    except Exception as e:
+        results["google"] = {"status": "error", "error": str(e)}
+    
+    # 2. 텔레그램 API 접속 테스트 (getMe)
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "")
+    if token:
+        try:
+            url = f"https://api.telegram.org/bot{token}/getMe"
+            resp = req_lib.get(url, timeout=10)
+            data = resp.json()
+            results["telegram_api"] = {"ok": data.get("ok"), "data": data}
+        except Exception as e:
+            results["telegram_api"] = {"status": "error", "error": str(e)}
+    else:
+        results["telegram_api"] = {"status": "no_token"}
+    
+    return results
 def list_workplaces(db: Session = Depends(get_db)):
     """사업장 목록"""
     workplaces = db.query(Workplace).all()
