@@ -532,26 +532,6 @@ def setup_telegram_webhook_manual():
     return result
 
 
-# ---------- 임시: 데이터 전체 삭제 (테스트용) ----------
-
-@app.post("/api/admin/clear-all")
-def clear_all_data(db: Session = Depends(get_db)):
-    """
-    테스트용: 모든 신고, 액션 아이템, TBM 스케줄을 삭제한다.
-    주의: 실제 서비스에서는 사용 금지.
-    """
-    from telegram import router as _telegram_router  # noqa: F401
-
-    # ActionItem 먼저 삭제 (FK 제약)
-    db.query(ActionItem).delete()
-    # TBM 스케줄 삭제
-    db.query(TBMSchedule).delete()
-    # 신고 삭제
-    db.query(HazardReport).delete()
-    db.commit()
-    return {"message": "모든 데이터 삭제 완료", "deleted": True}
-
-
 @app.get("/api/telegram/test")
 def telegram_test():
     """Telegram 봇 연동 테스트"""
